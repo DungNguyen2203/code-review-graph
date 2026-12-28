@@ -3353,6 +3353,7 @@ def full_build(
     """
     repo_root = _canonical_repo_root(repo_root)
     parser = _get_code_parser_cls()(repo_root)
+    parser.clear_python_export_cache()
     no_parser: Counter[str] = Counter()
     files, followed, followed_dirs = _collect_files(
         repo_root, recurse_submodules, follow_symlinks, no_parser=no_parser,
@@ -3574,6 +3575,7 @@ def incremental_update(
     if reconcile_stale:
         _assert_graph_matches_root(repo_root, store)
     parser = _get_code_parser_cls()(repo_root)
+    parser.clear_python_export_cache()
     ignore_patterns = _load_ignore_patterns(repo_root)
     vcs = detect_vcs(repo_root)
     stored_git_sha = store.get_metadata("git_head_sha") if vcs == "git" else None

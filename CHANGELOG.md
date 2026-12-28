@@ -50,6 +50,10 @@
 - Change reviews no longer list every function in an edited file when your git
   config sets `diff.noprefix`, `diff.mnemonicPrefix`, `color.ui=always`,
   `color.diff=always` or `diff.interHunkContext`.
+- Watch mode, the daemon and the MCP server follow `from .item import *` in a
+  package's `__init__.py` to names added, moved or removed later. They kept the
+  names from the first build, so calls to a new function through the package
+  could stay without a target, even after a full rebuild, until a restart.
 - Dollar-quoted PostgreSQL procedures include their body lines in the
   graph, so edits inside the body can be attributed to the procedure.
 - A rename preview that finds nothing now says whether the graph is empty, out

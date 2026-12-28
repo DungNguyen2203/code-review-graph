@@ -4293,6 +4293,17 @@ class CodeParser:
             self._parsers[language] = parser
         return self._parsers[language]
 
+    @staticmethod
+    def clear_python_export_cache() -> None:
+        """Forget which names Python modules pass on from other modules.
+
+        An entry is keyed by the module alone, but also depends on the files
+        that the module imports from. A build or update starts without it, so
+        that a process that runs several sees those files change.
+        """
+        with _PYTHON_STAR_EXPORT_CACHE_LOCK:
+            _PYTHON_STAR_EXPORT_CACHE.clear()
+
     def clear_caches(
         self, include_parsers: bool = False, release_memory: bool = True
     ) -> None:
