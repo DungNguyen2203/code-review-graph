@@ -3,6 +3,14 @@
 import json
 from pathlib import Path
 
+import pytest
+
+from code_review_graph.graph import GraphStore
+from code_review_graph.incremental import (
+    CSHARP_IDENTITY_VERSION,
+    full_build,
+    incremental_update,
+)
 from code_review_graph.parser import CodeParser
 from tests.test_csharp_namespaces import _build, _calls
 
@@ -133,13 +141,6 @@ def test_target_typed_new_is_not_guessed():
 def test_an_older_graph_gains_the_calls_on_the_next_update(tmp_path):
     # A graph built before this change holds no ``new T()`` edges, and an update
     # with no changed files must still add them, as a rebuild would.
-    from code_review_graph.graph import GraphStore
-    from code_review_graph.incremental import (
-        CSHARP_IDENTITY_VERSION,
-        full_build,
-        incremental_update,
-    )
-
     (tmp_path / "Order.cs").write_text("namespace App { public class Order {} }")
     (tmp_path / "Svc.cs").write_text(
         "namespace App { class Svc { void Make() { new Order(); } } }",
@@ -159,3 +160,63 @@ def test_an_older_graph_gains_the_calls_on_the_next_update(tmp_path):
         assert result.get("identity_rebuild")
         assert _targets(store, "App.Svc.Make", tmp_path) == ["Order.cs::App.Order"]
         assert store.get_metadata("csharp_identity_version") == CSHARP_IDENTITY_VERSION
+
+
+@pytest.mark.parametrize("after", [
+    pytest.param("namespace A; public class Box<T> { }", id="only-the-generic-left"),
+    pytest.param("namespace A; public class Box { }", id="only-the-plain-left"),
+    pytest.param("namespace A; public class Other { }", id="both-gone"),
+    pytest.param(None, id="file-gone"),
+])
+def test_a_call_with_two_same_named_types_is_bound_anew_on_update(tmp_path, after):
+    # ``Box`` and ``Box<T>`` share a name, so the store marks ``new Box()`` as
+    # ambiguous. The mark must not bind the call to ``Box<T>`` once that is the
+    # only one left: ``new Box()`` cannot construct it (#1359).
+    def edges(store):
+        return sorted(
+            (*row[:-1], sorted(json.loads(row["extra"]).items())) for row in store._conn.execute(
+                "SELECT kind, source_qualified, target_qualified, confidence, "
+                "confidence_tier, extra FROM edges WHERE kind IN ('CALLS', 'TESTED_BY')",
+            )
+        )
+
+    box = tmp_path / "Box.cs"
+    box.write_text("namespace A; public class Box { } public class Box<T> { }")
+    (tmp_path / "BoxTests.cs").write_text(
+        "namespace A; public class BoxTests { "
+        "[Xunit.Fact] public void TestNew() { var b = new Box(); } }",
+    )
+    with GraphStore(tmp_path / ".code-review-graph" / "graph.db") as store:
+        full_build(tmp_path, store)
+        (call,) = _calls(store, "A.BoxTests.TestNew")
+        assert call["confidence_tier"] == "AMBIGUOUS"
+
+        if after is None:
+            box.unlink()
+        else:
+            box.write_text(after)
+        incremental_update(tmp_path, store, changed_files=["Box.cs"])
+        updated = edges(store)
+        plain_left = after is not None and "Box {" in after
+        assert _targets(store, "A.BoxTests.TestNew", tmp_path) == [
+            "Box.cs::A.Box" if plain_left else "Box::Box",
+        ]
+
+        full_build(tmp_path, store)
+        assert updated == edges(store)
+
+
+def test_a_call_marked_ambiguous_follows_a_changed_using(tmp_path):
+    imports = tmp_path / "Imports.cs"
+    imports.write_text("global using A;")
+    (tmp_path / "A.cs").write_text(
+        "namespace A; public class Box { } public class Box<T> { }",
+    )
+    (tmp_path / "B.cs").write_text("namespace B; public class Box { }")
+    (tmp_path / "U.cs").write_text("class U { void Go() { new Box(); } }")
+    with GraphStore(tmp_path / ".code-review-graph" / "graph.db") as store:
+        full_build(tmp_path, store)
+        assert _targets(store, "U.Go", tmp_path) == ["Box"]
+        imports.write_text("global using B;")
+        incremental_update(tmp_path, store, changed_files=["Imports.cs"])
+        assert _targets(store, "U.Go", tmp_path) == ["B.cs::B.Box"]

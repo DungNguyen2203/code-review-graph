@@ -12,10 +12,9 @@ import os
 from contextlib import contextmanager
 from functools import lru_cache
 from pathlib import Path
-from typing import TYPE_CHECKING, Iterator
+from typing import Iterator
 
-if TYPE_CHECKING:
-    from .graph import GraphStore
+from .graph import GraphStore, _bound_collision_extra
 
 
 @contextmanager
@@ -365,6 +364,10 @@ def resolve_csharp_calls(store: GraphStore, repo_root: Path | None = None) -> di
             if row["file_path"] not in files or not isinstance(raw, str):
                 continue
             candidates = targets(row, extra)
+            # The store marks a call bound to one of several same-named
+            # definitions, and binds it to the last one left. This pass decides
+            # anew, so an old mark must not outlive its answer (#1359).
+            extra = _bound_collision_extra(extra)
             target = candidates[0] if len(candidates) == 1 else raw
             for key in ("unresolved_targets", "scoped_resolved", "scoped_via"):
                 extra.pop(key, None)

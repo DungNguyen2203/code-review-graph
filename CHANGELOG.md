@@ -47,6 +47,10 @@
   install, which brings tree-sitter-c-sharp 0.25. It reads both in another
   shape, so they were left out. The next `update` reads every C# file again to
   pick this up in a graph you already have.
+- C#: when a file declared both `Box` and `Box<T>` and a change left only
+  `Box<T>`, `update` linked `new Box()` to it as certain. The call is now
+  unresolved, as after `build`. A call that stood between two such types also
+  follows a changed `using` (#1359).
 - Change reviews no longer list every function in an edited file when your git
   config sets `diff.noprefix`, `diff.mnemonicPrefix`, `color.ui=always`,
   `color.diff=always` or `diff.interHunkContext`.
