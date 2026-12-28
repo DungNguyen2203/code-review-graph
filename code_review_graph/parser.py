@@ -18188,6 +18188,27 @@ class CodeParser:
         )
         return (resolved, None) if resolved else (None, None)
 
+    def import_can_name(
+        self, module: str, file_path: str, language: str, files: set[str],
+    ) -> bool:
+        """Whether *module*, imported by *file_path*, names one of *files* now.
+
+        The graph does not keep the keyword of an import, so every form that
+        resolves in its own way is tried.
+        """
+        forms = ("require", "require_relative", "require_all") if language == "ruby" else (None,)
+        for form in forms:
+            target, scope = self._resolve_import_target(module, file_path, language, form)
+            if target and scope and any(f.startswith(f"{target}/") for f in files):
+                return True
+            if target in files:
+                return True
+        if language == "python":
+            # ``from ns import item``, where ns is a folder without __init__.py.
+            folder = self._python_package_dir(module, file_path)
+            return folder is not None and any(Path(f).parent == folder for f in files)
+        return False
+
     def _extract_calls(
         self,
         child,

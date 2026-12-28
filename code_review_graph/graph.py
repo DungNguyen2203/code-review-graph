@@ -2483,6 +2483,16 @@ class GraphStore:
         dependents.discard(norm_fp)
         return dependents
 
+    def get_unresolved_imports(self) -> list[tuple[str, str, str]]:
+        """``(importing file, its language, module)`` of imports no file answers."""
+        rows = self._conn.execute(
+            "SELECT DISTINCT e.file_path, f.language, e.target_qualified FROM edges e "
+            "JOIN nodes f ON f.file_path = e.file_path AND f.kind = 'File' "
+            "WHERE e.kind = 'IMPORTS_FROM' AND NOT EXISTS "
+            "(SELECT 1 FROM nodes t WHERE t.file_path = e.target_qualified)",
+        )
+        return [(row[0], row[1] or "", row[2]) for row in rows]
+
     def iter_edges_by_target(self, qualified_name: str) -> Iterator[GraphEdge]:
         """Yield incoming edges without first materializing the complete set."""
         rows = self._conn.execute(

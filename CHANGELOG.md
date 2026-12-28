@@ -57,6 +57,10 @@
 - If an importer could not be read after an export was renamed, the next
   update retries it even with an empty diff. Callers can now reappear in
   the graph without another edit or a full rebuild.
+- A new file now gets its importers and callers in an update when they were
+  written first, for example `from pkg.item import make` before `pkg/item.py`
+  exists. Until the next full build, the import had no target, and a call was
+  left without one or matched by name only.
 
 ## [2.4.0.1] - 2026-12-15
 

@@ -120,6 +120,8 @@ All modules live in `code_review_graph/`.
    untracked files that are not gitignored; SVN is supported).
 2. `find_dependents()` collects files with `IMPORTS_FROM`, `CALLS`, `INHERITS` or
    `IMPLEMENTS` edges into the changed files, up to two hops and 500 files.
+   A new file has no such edges yet, so its importers are the files whose stored import
+   had no target and resolves to it now.
 3. Changed files whose hash differs from the stored one are re-parsed; the rest are
    skipped. A dependent is re-parsed too, and when its bytes have not changed only its
    edges are rewritten.

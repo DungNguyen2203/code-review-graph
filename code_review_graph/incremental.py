@@ -3070,6 +3070,7 @@ def assert_graph_serves_root(repo_root: Path, store: GraphStore) -> None:
 
 _MAX_DEPENDENT_HOPS = env_int("CRG_DEPENDENT_HOPS", 2)
 _MAX_DEPENDENT_FILES = 500
+_WORD_RE = re.compile(r"\w+")
 
 
 def _single_hop_dependents(store: GraphStore, file_path: str) -> set[str]:
@@ -3193,6 +3194,55 @@ def find_dependents(
                 truncated=True,
             )
     return DependentList(list(all_dependents))
+
+
+def _repo_relative(path: str, repo_root: Path) -> str:
+    try:
+        return str(Path(path).relative_to(repo_root))
+    except ValueError:
+        return path
+
+
+def _importers_of_new_files(
+    store: GraphStore, parser: CodeParser, new_files: set[str],
+) -> set[str]:
+    """Files whose import names one of *new_files*, which have no rows yet.
+
+    While the file was missing, its importers kept the import as written, so
+    no edge leads from the new file to them and :func:`find_dependents` has
+    nothing to follow.
+    """
+    # Resolving reads the disk, so skip imports that name something else, such
+    # as a package from a registry. ``pkg/sub/__init__.py`` goes by the name of
+    # its folder, and ``packages/ui/src/index.ts`` can be ``@acme/ui``.
+    words = {
+        word
+        for path in map(Path, new_files)
+        for part in path.with_suffix("").parts[-4 if path.stem == "index" else -2:]
+        for word in _WORD_RE.findall(part)
+    }
+    importers = {
+        importer
+        for importer, language, module in store.get_unresolved_imports()
+        # "." and ".." have no word
+        if (not (named := _WORD_RE.findall(module)) or not words.isdisjoint(named))
+        and parser.import_can_name(module, importer, language, new_files)
+    }
+    # ``from pkg import item`` names the package's file while item.py is missing.
+    submodules: dict[str, set[str]] = {}
+    for path in map(Path, new_files):
+        if path.suffix == ".py" and path.stem != "__init__":
+            package = normalize_file_path(path.parent / "__init__.py")
+            submodules.setdefault(package, set()).add(path.stem)
+    for package, names in submodules.items():
+        for importer in store.get_direct_dependent_files(package) - importers:
+            try:
+                text = Path(importer).read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            if not names.isdisjoint(_WORD_RE.findall(text)):
+                importers.add(importer)
+    return importers
 
 
 class _ParsedFile(tuple):
@@ -3745,6 +3795,7 @@ def incremental_update(
 
     # Find dependent files (files that import from changed files)
     dependent_files: set[str] = set(dependents_pending)
+    new_files: set[str] = set()
     for rel_path in changed_files:
         full_path = normalize_file_path(repo_root / rel_path)
         # Duplicate watch notifications do not invalidate dependents. A real
@@ -3765,13 +3816,21 @@ def incremental_update(
                     continue
             except (OSError, PermissionError):
                 pass
-        deps = find_dependents(store, full_path)
-        for d in deps:
-            # Convert back to relative path if needed
-            try:
-                dependent_files.add(str(Path(d).relative_to(repo_root)))
-            except ValueError:
-                dependent_files.add(d)
+        elif (
+            not existing
+            and not _should_ignore(rel_path, ignore_patterns)
+            and (repo_root / rel_path).is_file()
+            and parser.detect_language(repo_root / rel_path) is not None
+        ):
+            new_files.add(full_path)
+        for d in find_dependents(store, full_path):
+            dependent_files.add(_repo_relative(d, repo_root))
+    if new_files:
+        for importer in _importers_of_new_files(store, parser, new_files):
+            dependent_files.add(_repo_relative(importer, repo_root))
+            # A name that the importer passes on can be waited for in turn.
+            for d in find_dependents(store, importer, _MAX_DEPENDENT_HOPS - 1):
+                dependent_files.add(_repo_relative(d, repo_root))
 
     # Combine changed + dependent
     all_files = set(changed_files) | dependent_files | (identity_pending or set())
