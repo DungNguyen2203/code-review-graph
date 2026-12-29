@@ -43,6 +43,12 @@
 
 ### Fixed
 
+- Calls through `super` in Java and TypeScript, and unshadowed
+  zero-argument `super()` in Python, now link to the ancestor method instead
+  of the override itself or an unresolved name. When the parent is not known,
+  the call stays unresolved rather than pointing to the override (#1369).
+  Rebuild the graph to update stored calls.
+
 - C# calls through `?.` and `///` summaries are in the graph again on a new
   install, which brings tree-sitter-c-sharp 0.25. It reads both in another
   shape, so they were left out. The next `update` reads every C# file again to

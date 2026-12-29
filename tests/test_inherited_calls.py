@@ -694,3 +694,98 @@ def test_a_class_used_only_through_an_inherited_method_stays_alive(tmp_path):
 
     assert row["target"] == f"{root}/base.py::Base.make"
     assert "Util" not in dead
+
+
+def test_java_super_call_reaches_the_parent_not_its_own_override(tmp_path):
+    store = _build(tmp_path, {
+        "u/Base.java": "package u; class Base { String setup() { return \"Base\"; } }",
+        "u/Use.java": (
+            "package u; class Child extends Base {\n"
+            "    String setup() { return super.setup() + \"Child\"; }\n"
+            "}\n"
+        ),
+    })
+    try:
+        row = _call_from(store, "Child.setup", "setup")
+    finally:
+        store.close()
+    assert row["target"].endswith("/u/Base.java::Base.setup")
+    assert row["tier"] == "INFERRED"
+
+
+def test_typescript_super_call_reaches_the_parent_not_its_own_override(tmp_path):
+    store = _build(tmp_path, {
+        "parent.ts": 'export class Parent { open() { return "Parent"; } }',
+        "main.ts": (
+            "import { Parent } from './parent';\n"
+            'class Page extends Parent { open() { return super.open() + "Page"; } }\n'
+        ),
+    })
+    try:
+        row = _call_from(store, "Page.open", "open")
+    finally:
+        store.close()
+    assert row["target"].endswith("/parent.ts::Parent.open")
+    assert row["tier"] == "INFERRED"
+
+
+def test_python_super_call_reaches_the_parent_not_its_own_override(tmp_path):
+    store = _build(tmp_path, {
+        "main.py": (
+            'class Root:\n    def load(self):\n        return "Root"\n'
+            'class Leaf(Root):\n    def load(self):\n        return super().load() + "Leaf"\n'
+        ),
+    })
+    try:
+        row = _call_from(store, "Leaf.load", "load")
+    finally:
+        store.close()
+    assert row["target"].endswith("/main.py::Root.load")
+    assert row["tier"] == "INFERRED"
+
+
+def test_super_call_to_external_parent_is_not_bound_to_the_override(tmp_path):
+    store = _build(tmp_path, {
+        "src/Child.java": (
+            "package src; import ext.Parent;\n"
+            "class Child extends Parent { void run() { super.run(); } }\n"
+        ),
+        "main.ts": "class Page extends External { open() { return super.open(); } }\n",
+        "main.py": "class Leaf(External):\n    def load(self):\n        return super().load()\n",
+    })
+    try:
+        for caller, method in [("Child.run", "run"), ("Page.open", "open"), ("Leaf.load", "load")]:
+            row = _call_from(store, caller, method)
+            assert row["target"] == method
+            assert row["tier"] == "UNRESOLVED"
+    finally:
+        store.close()
+
+
+
+def test_python_shadowed_super_is_not_assumed_to_call_an_ancestor(tmp_path):
+    store = _build(tmp_path, {
+        "local.py": (
+            "class Root:\n    def load(self): pass\n"
+            "class ParamShadow(Root):\n    def load(self, super):\n"
+            "        return super().load()\n"
+        ),
+        "global.py": (
+            "def super(): pass\n"
+            "class Root:\n    def load(self): pass\n"
+            "class GlobalShadow(Root):\n    def load(self):\n"
+            "        return super().load()\n"
+        ),
+        "explicit.py": (
+            "class Root:\n    def load(self): pass\n"
+            "class Explicit(Root):\n    def load(self):\n"
+            "        return super(Explicit, self).load()\n"
+        ),
+    })
+    try:
+        for caller in ("ParamShadow.load", "GlobalShadow.load", "Explicit.load"):
+            row = _call_from(store, caller, "load")
+            assert row["target"] == "load"
+            assert row["tier"] == "UNRESOLVED"
+    finally:
+        store.close()

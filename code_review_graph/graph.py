@@ -638,7 +638,7 @@ _RESOLVER_BOUND_KEYS = (
 #: the caller's class or one it inherits.
 _SELF_RECEIVERS = frozenset({"this", "$this", "self"})
 #: Receivers that start the lookup at the caller's parent.
-_SUPER_RECEIVERS = frozenset({"super", "base"})
+_SUPER_RECEIVERS = frozenset({"super", "super()", "base"})
 #: Languages whose parser records a receiver's declared type, so a receiver
 #: with none is truly unknown, and ``this`` is a keyword. PHP and JavaScript
 #: are left out: the parser reads no parameter types there, so ``$other`` in
@@ -3428,6 +3428,12 @@ class GraphStore:
         inherited = inheritance.inherited_method(owner, bare_name)
         if inherited is not None:
             return [inherited], owner
+        if receiver in ("super", "super()") and caller_language in (
+            "java", "python", "typescript", "tsx",
+        ):
+            # An explicit super call cannot call this class's override or an
+            # unrelated method in the same file when its parent is unknown.
+            return [], None
         if receiver in _SELF_RECEIVERS or receiver in _SUPER_RECEIVERS:
             # A trait, or a parent the graph cannot name, may hold it; leave
             # the call to the usual evidence, as before.

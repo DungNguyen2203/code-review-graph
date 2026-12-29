@@ -264,7 +264,7 @@ class _PythonScopeBindingVisitor(ast.NodeVisitor):
 def _python_function_scope_bindings(
     source: bytes,
 ) -> dict[tuple[int, int], tuple[frozenset[str], frozenset[str]]]:
-    """Return parameter and local names for each Python function position."""
+    """Return names for each Python function position, and module names at (0, 0)."""
     try:
         tree = ast.parse(source.decode("utf-8"))
     except (SyntaxError, UnicodeDecodeError, ValueError):
@@ -272,6 +272,10 @@ def _python_function_scope_bindings(
     scopes: dict[
         tuple[int, int], tuple[frozenset[str], frozenset[str]],
     ] = {}
+    module_bindings = _PythonScopeBindingVisitor()
+    for statement in tree.body:
+        module_bindings.visit(statement)
+    scopes[(0, 0)] = (frozenset(), frozenset(module_bindings.names))
     for node in ast.walk(tree):
         if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             continue
@@ -10146,7 +10150,29 @@ class CodeParser:
                 receiver, method = self._get_member_call_receiver_method(
                     node, "python",
                 )
-                if receiver and method:
+                if receiver == "super()" and method:
+                    # Unlike a variable named super, this receiver is the
+                    # result of the builtin's zero-argument call. Leave a known
+                    # shadowed name or an out-of-method call unresolved.
+                    enclosing = node.parent
+                    while enclosing is not None and enclosing.type != "function_definition":
+                        enclosing = enclosing.parent
+                    names = (
+                        function_scopes.get((enclosing.start_point[0] + 1,
+                                             enclosing.start_point[1]))
+                        if enclosing is not None else None
+                    )
+                    module_names = function_scopes.get((0, 0), (frozenset(), frozenset()))[1]
+                    builtin = (
+                        current_class and (instance_receiver_name or class_receiver_name)
+                        and names is not None and "super" not in names[1]
+                        and "super" not in env and "super" not in local_returns
+                        and "super" not in module_names
+                    )
+                    evidence[(node.start_point[0] + 1, receiver)] = (
+                        ("super", "") if builtin else ("unknown", "")
+                    )
+                elif receiver and method:
                     evidence[(node.start_point[0] + 1, receiver)] = env.get(
                         receiver, ("unknown", ""),
                     )
@@ -11471,6 +11497,11 @@ class CodeParser:
                 ),
                 ("unknown", ""),
             )
+            if kind == "super":
+                # The graph's ancestor lookup, not a named receiver binding,
+                # resolves a zero-argument builtin super() call.
+                annotated.append(edge)
+                continue
             extra = dict(edge.extra)
             extra["receiver_binding"] = kind
             if kind == "module":
@@ -18754,11 +18785,25 @@ class CodeParser:
             return None, None
 
         method = property_node.text.decode("utf-8", errors="replace")
+        if object_node.type == "super" and language in ("typescript", "tsx"):
+            return "super", method
         if object_node.type in ("identifier", "simple_identifier", "self", "this"):
             return (
                 object_node.text.decode("utf-8", errors="replace"),
                 method,
             )
+
+        # A zero-argument super() starts lookup at the enclosing class's
+        # parent. Explicit arguments can select another class or object.
+        if language == "python" and object_node.type == "call":
+            function = object_node.child_by_field_name("function")
+            arguments = object_node.child_by_field_name("arguments")
+            if (
+                function is not None and function.type == "identifier"
+                and function.text == b"super" and arguments is not None
+                and not any(child.type != "comment" for child in arguments.named_children)
+            ):
+                return "super()", method
 
         if object_node.type in ("attribute", "member_expression"):
             root = object_node.child_by_field_name("object")
@@ -19948,10 +19993,10 @@ class CodeParser:
             field = children[0].child_by_field_name("field")
             if owner is not None and owner.type == "this" and field is not None:
                 receiver_name = field.text.decode("utf-8", errors="replace")
-        elif method_name and children[0].type == "this" and children[1].type == ".":
-            # ``this.ping()``: the object's own class, or the ancestor that
-            # declares ``ping``.
-            receiver_name = "this"
+        elif method_name and children[0].type in ("this", "super") and children[1].type == ".":
+            # ``this.ping()`` starts at the object's class; ``super.ping()``
+            # starts at its parent. The graph-wide inheritance pass resolves it.
+            receiver_name = children[0].type
 
         return method_name, receiver_name
 
