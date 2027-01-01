@@ -146,6 +146,7 @@ def resolve_csharp_calls(store: GraphStore, repo_root: Path | None = None) -> di
     projects = {f: project(Path(f).parent) for f in files}
     types: dict[str, list[str]] = {}
     methods: dict[tuple[str, str], list[str]] = {}
+    generic_methods: dict[tuple[str, str, int], list[str]] = {}
     static_methods: set[str] = set()
     parents: dict[str, str] = {}
     partial_types: dict[str, str] = {}
@@ -176,6 +177,9 @@ def resolve_csharp_calls(store: GraphStore, repo_root: Path | None = None) -> di
         elif node["kind"] in ("Function", "Method", "Test"):
             method_key = (f"{node['file_path']}::{parent}", node["name"])
             methods.setdefault(method_key, []).append(qualified)
+            method_arity = extra.get("csharp_method_arity")
+            if isinstance(method_arity, int):
+                generic_methods.setdefault((*method_key, method_arity), []).append(qualified)
             if extra.get("csharp_static"):
                 static_methods.add(qualified)
 
@@ -313,7 +317,10 @@ def resolve_csharp_calls(store: GraphStore, repo_root: Path | None = None) -> di
             row["source_qualified"], scopes[0][0],
         )
         kind = extra.get("csharp_call_kind")
-        method = extra["csharp_raw_target"].rsplit("::", 1)[-1]
+        raw = extra["csharp_raw_target"]
+        arity = extra.get("csharp_method_arity")
+        # A type argument can itself contain "::" (e.g. global::System.String).
+        method = (raw.partition("<")[0] if arity else raw).rsplit("::", 1)[-1]
         receiver = extra.get("receiver_scope", "")
         for enclosing in (_parents(owner) if kind == "unqualified" else (owner,)):
             if kind == "unqualified" and enclosing == scopes[0][0]:
@@ -345,7 +352,12 @@ def resolve_csharp_calls(store: GraphStore, repo_root: Path | None = None) -> di
                     return []
             if kind == "constructor":
                 return candidates
-            found = [qn for c in candidates for qn in methods.get((c, method), [])]
+            if arity:
+                found = [
+                    qn for c in candidates for qn in generic_methods.get((c, method, arity), [])
+                ]
+            else:
+                found = [qn for c in candidates for qn in methods.get((c, method), [])]
             if found:
                 if enclosing != owner and (len(found) != 1 or found[0] not in static_methods):
                     return []

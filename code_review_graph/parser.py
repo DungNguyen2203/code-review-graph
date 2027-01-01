@@ -10431,6 +10431,9 @@ class CodeParser:
         for edge in edges:
             receiver = edge.extra.get("receiver")
             method = edge.target.rsplit(".", 1)[-1].rsplit("::", 1)[-1]
+            # Dots and :: inside explicit C# type arguments belong to the method key.
+            if edge.extra.get("csharp_method_arity"):
+                method = edge.target
             position = edge.extra.get("source_offset", -1) if language == "csharp" else edge.line
             evidence = (
                 targets.get((position, receiver or "", method))
@@ -10462,7 +10465,8 @@ class CodeParser:
                     # Keep PHP/C# parse-only CALLS output backward-compatible
                     # (bare method target) while preserving the receiver
                     # class scope for the graph-wide resolver.
-                    scope, separator, _ = target.rpartition("::")
+                    delimiter = "::" + method if extra.get("csharp_method_arity") else "::"
+                    scope, separator, _ = target.rpartition(delimiter)
                     if separator and scope:
                         extra["receiver_scope"] = scope
                     resolved_target = edge.target
@@ -18706,6 +18710,12 @@ class CodeParser:
         method_extra: dict = {}
         if language == "csharp":
             method_extra["csharp_namespace"] = _csharp_namespace_context(child)[0][0]
+            for part in child.named_children:
+                if part.type == "type_parameter_list":
+                    method_extra["csharp_method_arity"] = sum(
+                        c.type == "type_parameter" for c in part.named_children
+                    )
+                    break
             method_extra["csharp_static"] = any(
                 c.type == "modifier" and c.text == b"static" for c in child.children
             )
@@ -19278,6 +19288,21 @@ class CodeParser:
                 if callee is not None and callee.type == "identifier":
                     # ``@Run()`` names ``Run``; declarations drop the ``@`` too.
                     call_name = _csharp_name(callee) or call_name
+                # Keep the spelling for unresolved calls, but bind Get<int> to Get<T>.
+                if callee is not None and child.type == "invocation_expression":
+                    member = callee
+                    if callee.type == "conditional_access_expression":
+                        member = next(
+                            (c for c in reversed(callee.named_children)
+                             if c.type == "member_binding_expression"), callee,
+                        )
+                    name = member.child_by_field_name("name")
+                    if name is not None and name.type == "generic_name":
+                        for part in name.named_children:
+                            if part.type == "type_argument_list" and not part.has_error:
+                                call_extra["csharp_method_arity"] = 1 + sum(
+                                    c.type == "," for c in part.children
+                                )
                 target = call_name
                 call_extra.update({
                     "source_offset": child.start_byte,

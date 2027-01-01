@@ -70,3 +70,46 @@ def test_update_adds_the_calls_missing_from_an_older_graph(tmp_path):
             (f"{source}::App.Caller.Go", f"{source}::App.Service.Run"),
         ]
         assert store.get_metadata("csharp_identity_version") == CSHARP_IDENTITY_VERSION
+
+
+def test_generic_member_calls_bind_by_name_and_explicit_arity(tmp_path):
+    (tmp_path / ".git").mkdir()
+    service = tmp_path / "Store.cs"
+    service.write_text(
+        "public class Store { public T Get<T>(T v) => v; "
+        "public static T Make<T>(T v) => v; public int Read() => 1; "
+        "public void Pair<T,U>() {} }",
+        encoding="utf-8",
+    )
+    (tmp_path / "Use.cs").write_text(
+        "class Use { Store s = new Store();\n"
+        "int Typed() => s.Get<int>(1);\n"
+        "int Plain() => s.Get(1);\n"
+        "int Static() => Store.Make<int>(1);\n"
+        "void Conditional(Store x) { x?.Get<int>(1); }\n"
+        "void Nested() { s.Get<Pair<int, string>>(null); }\n"
+        "void Qualified() { s.Get<global::System.String>(null); }\n"
+        "void Two() { s.Pair<int, string>(); }\n"
+        "void Wrong() { s.Get<int, int>(1); s.Read<int>(); } }",
+        encoding="utf-8",
+    )
+    with (
+        patch("code_review_graph.incremental.get_all_tracked_files", return_value=[
+            "Store.cs", "Use.cs",
+        ]),
+        GraphStore(tmp_path / ".code-review-graph" / "graph.db") as store,
+    ):
+        full_build(tmp_path, store)
+        calls = {
+            (edge.source_qualified.split(".")[-1], edge.target_qualified)
+            for edge in store.get_all_edges()
+            if edge.kind == "CALLS" and edge.target_qualified.startswith(f"{service}::Store.")
+        }
+        assert calls == {
+            (caller, f"{service}::Store.{method}")
+            for caller, method in [
+                ("Typed", "Get"), ("Plain", "Get"), ("Static", "Make"),
+                ("Conditional", "Get"), ("Nested", "Get"),
+                ("Qualified", "Get"), ("Two", "Pair"),
+            ]
+        }

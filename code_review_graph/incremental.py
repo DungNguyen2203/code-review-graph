@@ -360,7 +360,8 @@ _CPP_IDENTITY_METADATA_KEY = "cpp_identity_version"
 # Namespace/call context, static and generic-arity evidence (5); attribute-marked
 # tests such as xUnit [Fact] and MSTest [TestMethod] (#1226), and new T() calls
 # (#1227) (6); ``?.`` calls and ``///`` summaries read by tree-sitter-c-sharp 0.25 (7).
-CSHARP_IDENTITY_VERSION = "7"
+# Explicit method type arguments and declaration arity (#1431).
+CSHARP_IDENTITY_VERSION = "8"
 _CSHARP_IDENTITY_METADATA_KEY = "csharp_identity_version"
 _CSHARP_PENDING_METADATA_KEY = "csharp_identity_pending_files"
 # Nested class members take the full scope chain (#934). A graph built before
